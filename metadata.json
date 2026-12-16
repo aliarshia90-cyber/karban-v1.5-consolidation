@@ -1,0 +1,6 @@
+{
+  "name": "کاربان",
+  "description": "ردیاب شخصی حضور و غیاب و ساعات کاری با تقویم جلالی، گزارش ماهانه و پشتیبان‌گیری آفلاین",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

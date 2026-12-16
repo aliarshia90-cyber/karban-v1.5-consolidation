@@ -1,0 +1,84 @@
+name: Build Karban APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
+
+      - name: Restore persistent signing keystore from secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "BUILD_TASK=:app:assembleRelease" >> "$GITHUB_ENV"
+            echo "APK_GLOB=app/build/outputs/apk/release/*.apk" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from GitHub Secrets."
+          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
+            echo "BUILD_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
+            echo "APK_GLOB=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_ENV"
+            echo "Using persistent debug keystore from GitHub Secrets (DEBUG_KEYSTORE_BASE64)."
+          else
+            echo "::error::No persistent signing keystore secret is configured."
+            echo "To build update-compatible APKs without regenerating keys, configure either:"
+            echo "  1) Release secrets: KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (key alias 'upload'), or"
+            echo "  2) Persistent debug secret: DEBUG_KEYSTORE_BASE64 (base64 of your existing debug.keystore)."
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: bash ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build signed APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash ./gradlew "$BUILD_TASK" --no-daemon
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: rm -f "$GITHUB_WORKSPACE/my-upload-key.jks" "$GITHUB_WORKSPACE/debug.keystore"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Karban-APK
+          path: ${{ env.APK_GLOB }}
+          if-no-files-found: error
+          retention-days: 14
